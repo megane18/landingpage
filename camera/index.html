@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Framing coach camera</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Framing coach">
+<meta name="theme-color" content="#121314">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#121314;--ink:#f6f4f0;--dim:#b3b0aa;--hot:#ff6a4d;--ok:#5fe08f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.4 Figtree,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;min-height:44px;padding:0 12px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible+label,input[type=range]:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+#rules{display:flex;justify-content:center;gap:4px;padding:4px 16px;flex:none}
+#rules button{color:var(--dim)}
+#rules button[aria-pressed=true]{color:var(--ink);font-weight:700;text-decoration:underline;text-underline-offset:7px;text-decoration-thickness:2px}
+#stage{flex:1;min-height:0;display:grid;place-items:center;overflow:hidden}
+#frame{position:relative;overflow:hidden;background:#26282a;touch-action:none;user-select:none;-webkit-user-select:none}
+#frame>*{position:absolute;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+</style>
+<nav id="rules" aria-label="Framing rule">
+<button data-r="auto" aria-pressed="true">Auto</button><button data-r="thirds" aria-pressed="false">Thirds</button><button data-r="center" aria-pressed="false">Center</button>
+</nav>
+<main id="stage"><div id="frame">
+<video id="video" playsinline muted hidden></video><canvas id="view"></canvas><canvas id="over" tabindex="0" role="application" aria-label="Viewfinder. Arrow keys move the sample scene."></canvas>
+</div></main>
+
+<style>
+#say{flex:none;text-align:center;padding:10px 16px 2px;min-height:86px}
+#cue{font-size:25px;line-height:1.15;font-weight:700;margin:0}
+#cue.ok{color:var(--ok)}
+#why{margin:5px auto 0;color:var(--dim);font-size:15px;max-width:44ch}
+#tiltrow{display:flex;gap:12px;align-items:center;justify-content:center;flex:none;font-size:15px;color:var(--dim)}
+#zero{min-width:62px;color:var(--ink);font-variant-numeric:tabular-nums}
+#tilt{width:min(230px,48vw);height:36px;accent-color:var(--ink)}
+#bar{flex:none;display:grid;grid-template-columns:1fr 76px 1fr;align-items:center;justify-items:center;padding:6px 16px max(12px,env(safe-area-inset-bottom));width:100%;max-width:480px;margin:auto}
+#bar label,#cam{min-height:44px;display:flex;align-items:center;padding:0 12px;font-weight:700;cursor:pointer}
+#cam.first{background:var(--ink);color:var(--bg);border-radius:8px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#shoot{width:66px;height:66px;padding:0;border-radius:50%;background:var(--ink);border:4px solid var(--bg);box-shadow:0 0 0 3px var(--ink)}
+#shoot.ok{background:var(--ok);box-shadow:0 0 0 3px var(--ok)}
+#shoot:active{transform:scale(.94)}
+</style>
+<section id="say"><p id="cue" aria-live="polite">Drag the dot into the ring</p><p id="why"></p></section>
+<div id="tiltrow"><label for="tilt" id="tiltname">Tilt</label><input id="tilt" type="range" min="-10" max="10" step="0.5" value="4"><button id="zero" aria-label="Reset tilt">4°</button></div>
+<footer id="bar">
+<div><input id="file" type="file" accept="image/*"><label for="file">Try a photo</label></div>
+<button id="shoot" aria-label="Take photo"></button>
+<button id="cam" class="first">Use camera</button>
+</footer>
+
+<style>
+#shot{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;padding:16px;gap:12px;z-index:5}
+#shot img{flex:1;min-height:0;object-fit:contain;width:100%;-webkit-touch-callout:default}
+#shot p{margin:0;text-align:center;color:var(--dim);font-size:15px}
+#shot div{display:flex;justify-content:center;gap:12px}
+#save{background:var(--ink);color:var(--bg);border-radius:8px;font-weight:700}
+</style>
+<section id="shot" role="dialog" aria-label="Your photo" hidden><img id="pic" alt="The photo you just took"><p id="hint">Press and hold the photo to save it to Photos.</p><div><button id="save" hidden>Save photo</button><button id="again">Back to camera</button></div></section>
+
+<script>
+{
+const $=i=>document.getElementById(i),frame=$('frame'),video=$('video'),view=$('view'),over=$('over'),vx=view.getContext('2d'),ox=over.getContext('2d');
+const RAD=Math.PI/180,clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),mix=(a,b,t)=>a+(b-a)*t;
+let mode='sample',choice='auto',W=300,H=400;
+
+/* ---- sample scene: a wide seafront with two subjects ---- */
+const palm=(x,f)=>`<g transform="translate(${x} 905) scale(${f} 1)"><path d="M0 0Q22-150 6-300" stroke="#5b3a3f" stroke-width="17" fill="none"/><g fill="#1f6a62"><path d="M6-300Q70-390 160-330Q80-345 6-300Z"/><path d="M6-300Q100-330 150-235Q90-300 6-300Z"/><path d="M6-300Q-50-395-145-345Q-65-345 6-300Z"/><path d="M6-300Q-90-325-130-230Q-75-298 6-300Z"/><path d="M6-300Q20-400 70-420Q45-350 6-300Z"/></g></g>`;
+const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="2600" height="1500" viewBox="0 -100 2600 1500"><defs><linearGradient id="s" x2="0" y2="1"><stop stop-color="#3f86b5"/><stop offset=".62" stop-color="#f7c9a0"/><stop offset="1" stop-color="#ffe3b8"/></linearGradient><linearGradient id="w" x2="0" y2="1"><stop stop-color="#5fb0b5"/><stop offset="1" stop-color="#1f7e8c"/></linearGradient></defs>
+<path fill="url(#s)" d="M0-100H2600V700H0Z"/><g fill="#fff3e0" opacity=".85"><path d="M880 210q40-60 110-34q50-60 120-6q70-6 80 40Z"/><path d="M1960 120q50-50 110-20q60-50 120 4q50 0 60 26H1940Z"/><path d="M90 60q40-40 90-14q60-40 100 24Z"/></g>
+<path fill="url(#w)" d="M0 690H2600V1000H0Z"/><g stroke="#c9ece6" stroke-width="5" opacity=".7"><path d="M760 750h150M1010 790h210M880 840h120M2200 760h170M60 800h90"/></g>
+<path fill="#f0cf9b" d="M0 900Q700 850 1300 890T2600 880V1400H0Z"/><path fill="#dcb27c" d="M0 1060Q800 1000 1400 1060T2600 1040V1400H0Z"/>
+<path fill="#6b5a5e" d="M250 930Q300 760 430 735Q560 700 680 760Q770 800 830 930Z"/><path fill="#52454c" d="M560 720Q680 750 720 800Q790 840 830 930H640Q640 800 560 720Z"/>
+<g><path fill="#fbf3e6" d="M490 725L510 330H590L610 725Z"/><path fill="#d8cfc6" d="M565 330H590L610 725H575Z"/><path fill="#c8402f" d="M503 470H597L601 550H499ZM495 625H605L609 700H491Z"/><path fill="#9c2d25" d="M568 470H597L601 550H571ZM573 625H605L609 700H575Z"/><path fill="#33393d" d="M488 316H612V334H488Z"/><path fill="#ffe08a" d="M516 258H584V316H516Z"/><path fill="none" stroke="#33393d" stroke-width="6" d="M516 258V316M550 258V316M584 258V316"/><path fill="#c8402f" d="M504 260Q550 190 596 260Z"/><path fill="#33393d" d="M536 700q14-34 28 0v25h-28Z"/></g>
+${palm(1490,1)}${palm(2110,-1)}
+<g><path fill="#c9a06d" d="M1570 905H2030V930H1570ZM1600 880H2000V905H1600Z"/><path fill="#7a3f45" d="M1650 640H1950V880H1650Z"/><path fill="#fbf3e6" d="M1630 640H1660V880H1630ZM1735 640H1757V880H1735ZM1843 640H1865V880H1843ZM1940 640H1970V880H1940ZM1610 618H1990V645H1610Z"/><path fill="#2f8f8a" d="M1590 620Q1720 560 1750 500H1850Q1880 560 2010 620Z"/><path fill="#237470" d="M1750 500H1850L1838 470H1762Z"/><path fill="#fbf3e6" d="M1790 470L1800 400L1810 470Z"/><path fill="#ffe08a" d="M1782 730h36v150h-36Z"/><path fill="#fbf3e6" d="M1660 815H1735V826H1660ZM1865 815H1940V826H1865Z"/></g></svg>`;
+const SAMPLE=[{name:'lighthouse',box:[485,300,130,530]},{name:'bandstand',box:[1590,500,420,530]}];
+/* how much to zoom so a turned picture still fills the frame */
+const cover=()=>Math.cos(cam.r)+Math.max(W/H,H/W)*Math.abs(Math.sin(cam.r));
+let scene=document.createElement('canvas'),cam={x:0,y:0,k:1,r:0,min:0};
+const setScene=(img,w,h,vis,x,y)=>{scene.width=w;scene.height=h;scene.getContext('2d').drawImage(img,0,0,w,h);cam={x,y,vis,r:+$('tilt').value*RAD}};
+const scale=(w,h)=>mode=='sample'?h/cam.vis:Math.max(w/scene.width,h/scene.height)*cam.vis*cover();
+const hold=()=>{const k=scale(W,H),c=Math.abs(Math.cos(cam.r)),s=Math.abs(Math.sin(cam.r)),a=(W*c+H*s)/2/k,b=(W*s+H*c)/2/k;cam.x=a*2>scene.width?scene.width/2:clamp(cam.x,a,scene.width-a);cam.y=b*2>scene.height?scene.height/2:clamp(cam.y,b,scene.height-b)};
+const paint=(c,w,h)=>{
+  if(mode=='live'){const a=video.videoWidth,b=video.videoHeight;if(!a)return;const k=Math.max(w/a,h/b)*cover();c.save();c.translate(w/2,h/2);c.rotate(-cam.r);c.drawImage(video,-a*k/2,-b*k/2,a*k,b*k);c.restore();return}
+  const k=scale(w,h);c.save();c.translate(w/2,h/2);c.rotate(-cam.r);c.scale(k,k);c.translate(-cam.x,-cam.y);c.drawImage(scene,0,0);c.restore()};
+const project=b=>{const k=scale(W,H),dx=(b[0]+b[2]/2-cam.x)*k,dy=(b[1]+b[3]/2-cam.y)*k,c=Math.cos(-cam.r),s=Math.sin(-cam.r);
+  const x=(dx*c-dy*s)/W+.5,y=(dx*s+dy*c)/H+.5,w=b[2]*k/W,h=b[3]*k/H;return[x-w/2,y-h/2,w,h]};
+
+/* ---- finding the subject ---- */
+let net=null,netState='',found=[],small=document.createElement('canvas'),sx=small.getContext('2d',{willReadFrequently:true}),eye=document.createElement('canvas'),ex=eye.getContext('2d');
+const script=u=>new Promise((y,n)=>{const s=document.createElement('script');s.src=u;s.onload=y;s.onerror=()=>n(Error(u));document.head.append(s)});
+let loading;
+const loadNet=()=>loading??=(async()=>{try{
+  netState='Loading subject finder';
+  await script('lib/tf.min.js');
+  await script('lib/coco-ssd.min.js');
+  const m=await(await fetch('detector.json')).json(),r=await fetch('detector.bin');if(!r.ok)throw Error('model '+r.status);
+  const total=4816626,buf=new Uint8Array(total),rd=r.body.getReader();let n=0;
+  for(;;){const{done,value}=await rd.read();if(done)break;buf.set(value,n);n+=value.length;netState=`Loading subject finder, ${Math.round(n/total*100)}%`}
+  if(n!=total)throw Error('short model');
+  netState='Warming up the subject finder';
+  net=await cocoSsd.load({modelUrl:{load:async()=>({...m,weightData:buf.buffer})}});netState='';look()
+}catch(e){console.error(e);netState='fail';loading=null}})();
+let looking=false;
+async function look(){if(looking||!net)return;looking=true;
+  while(mode!='sample'&&net){if(!document.hidden&&$('shot').hidden){
+    const m=mode;eye.width=W>H?384:288;eye.height=W>H?288:384;paint(ex,eye.width,eye.height);
+    try{const d=await net.detect(eye,12,.42);if(m==mode)found=d.map(o=>({name:o.class,conf:o.score,box:[o.bbox[0]/eye.width,o.bbox[1]/eye.height,o.bbox[2]/eye.width,o.bbox[3]/eye.height]}))}catch(e){console.error(e);netState='fail';break}}
+    await new Promise(r=>setTimeout(r,50))}
+  looking=false}
+const iou=(a,b)=>{const w=Math.min(a[0]+a[2],b[0]+b[2])-Math.max(a[0],b[0]),h=Math.min(a[1]+a[3],b[1]+b[3])-Math.max(a[1],b[1]);if(w<=0||h<=0)return 0;return w*h/(a[2]*a[3]+b[2]*b[3]-w*h)};
+const BACK={'dining table':.35,couch:.5,bed:.5,bench:.6,chair:.6};
+let last=null,lastSeen=0;
+function pick(list){let best=null,top=0;
+  for(const o of list){const b=o.box,a=b[2]*b[3],d=Math.hypot(b[0]+b[2]/2-.5,b[1]+b[3]/2-.5);const vis=Math.max(0,Math.min(1,b[0]+b[2])-Math.max(0,b[0]))*Math.max(0,Math.min(1,b[1]+b[3])-Math.max(0,b[1]))/a;if(vis<.35)continue;
+    const s=(o.name=='person'?1.5:1)*(BACK[o.name]||1)*Math.sqrt(a)*(1.15-d)*(o.conf||1)*(last&&iou(last.box,b)>.25?1.5:1);if(s>top){top=s;best=o}}
+  if(best&&best.name=='person'){const g=list.filter(o=>o.name=='person'&&o.box[3]>best.box[3]*.55);if(g.length>1){const x=Math.min(...g.map(o=>o.box[0])),y=Math.min(...g.map(o=>o.box[1]));
+    best={name:'group',conf:1,box:[x,y,Math.max(...g.map(o=>o.box[0]+o.box[2]))-x,Math.max(...g.map(o=>o.box[1]+o.box[3]))-y]}}}
+  return best}
+
+/* small gray copy of the frame: used for symmetry and for following a tapped spot */
+let gw=0,gh=0,gray=null;
+function grab(){gw=W>H?160:120;gh=W>H?120:160;if(small.width!=gw||small.height!=gh){small.width=gw;small.height=gh}paint(sx,gw,gh);const d=sx.getImageData(0,0,gw,gh).data;gray=new Float32Array(gw*gh);for(let i=0;i<gray.length;i++)gray[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11}
+/* C code from c/rules.c, once `make wasm` has built rules.wasm. Until then the JavaScript below does the job. */
+let C=null;
+(async()=>{try{const r=await fetch('rules.wasm',{cache:'no-cache'});if(!r.ok)return;const x=(await WebAssembly.instantiate(await r.arrayBuffer())).instance.exports;if(x.run_symmetry(120,160,60)<0){console.log('rules.wasm found, but symmetry_score is not written yet');return}C=x;console.log('Using symmetry_score from C')}catch(e){console.warn('rules.wasm did not load',e)}})();
+function mirror(cx){
+  if(C){new Uint8Array(C.memory.buffer,C.frame_ptr(),gw*gh).set(gray);return C.run_symmetry(gw,gh,clamp(Math.round(cx*gw),0,gw-1))}
+  const c=Math.round(cx*gw),n=Math.min(c,gw-1-c);if(n<gw*.4)return 0;let ab=0,aa=0,v=0;
+  for(let y=0;y<gh;y+=2){let m=0;for(let d=1;d<=n;d++)m+=gray[y*gw+c-d]+gray[y*gw+c+d];m/=2*n;for(let d=1;d<=n;d++){const a=gray[y*gw+c-d]-m,b=gray[y*gw+c+d]-m;ab+=a*b;aa+=(a*a+b*b)/2;v++}}
+  return aa/v<60?0:ab/aa}
+const R=9;let pin=null;
+const patch=(x,y)=>{const p=new Float32Array((2*R+1)**2);let i=0,m=0;for(let b=-R;b<=R;b++)for(let a=-R;a<=R;a++)m+=p[i++]=gray[(y+b)*gw+x+a];m/=i;let s=0;for(let j=0;j<i;j++){p[j]-=m;s+=p[j]*p[j]}s=Math.sqrt(s)||1;for(let j=0;j<i;j++)p[j]/=s;p.s=s;return p};
+function follow(){let bx=pin.x,by=pin.y,best=-1;const at=(x,y)=>{const p=patch(x,y);let c=0;for(let i=0;i<p.length;i++)c+=p[i]*pin.p[i];if(c>best){best=c;bx=x;by=y}},go=(cx,cy,r,s)=>{for(let y=Math.max(R,cy-r);y<=Math.min(gh-1-R,cy+r);y+=s)for(let x=Math.max(R,cx-r);x<=Math.min(gw-1-R,cx+r);x+=s)at(x,y)};
+  go(pin.x,pin.y,16,2);go(bx,by,1,1);
+  const edge=bx<=R+1||by<=R+1||bx>=gw-2-R||by>=gh-2-R;if(best>.6&&!edge){pin.x=bx;pin.y=by;pin.miss=0;if(best>.8){const p=patch(bx,by);for(let i=0;i<p.length;i++)pin.p[i]=mix(pin.p[i],p[i],.06)}}else if(++pin.miss>12){pin=null;return null}
+  return{name:'spot',box:[pin.x/gw-.06,pin.y/gh-.05,.12,.1]}}
+
+/* ---- choosing the rule and the target ---- */
+let S=null,rule='',ruleAt=0,sym=0,side={x:0,y:0},ok=false,off=null,roll=null,sensor=null,T=null;
+function decide(){const now=performance.now();grab();let o;
+  if(pin)o=follow();
+  if(!pin)o=pick(mode=='sample'?SAMPLE.map(s=>({...s,conf:1,box:project(s.box)})):found);
+  if(!o){if(now-lastSeen>900){S=off=T=last=null;ok=false}return}
+  if(!last||last.name!=o.name&&iou(last.box,o.box)<.2){S=null;side.x=side.y=0;sym=0;rule=''}
+  last=o;lastSeen=now;
+  const b=o.box,tall=b[3]>.55,face=o.name=='person'&&!tall?(b[3]*H/(b[2]*W)>2.2?.08:.27):.5;
+  const p={x:b[0]+b[2]/2,y:b[1]+b[3]*face,w:b[2],h:b[3],box:b},t=mode=='sample'?1:.4;
+  S=S?{x:mix(S.x,p.x,t),y:mix(S.y,p.y,t),w:mix(S.w,p.w,t),h:mix(S.h,p.h,t),box:b.map((v,i)=>mix(S.box[i],v,t))}:p;
+  sym=mix(sym,mirror(S.x),rule?.2:1);
+  let want=choice;if(want=='auto')want=o.name=='group'||S.w>(rule=='center'?.5:.56)||sym>(rule=='center'?.3:.5)?'center':'thirds';
+  if(want!=rule&&(!rule||choice!='auto'||now-ruleAt>1200)){rule=want;ruleAt=now;side.x=side.y=0}else if(want==rule)ruleAt=now;
+  const near=(v,c)=>{const n=v<.5?1/3:2/3;return !c||Math.abs(v-.5)>.09?n:c};
+  if(rule=='thirds'){side.x=near(S.x,side.x);side.y=near(S.y,side.y);T={x:side.x,y:tall?.5:o.name=='person'?1/3:side.y}}
+  else T={x:.5,y:o.name=='person'&&!tall?.4:.5};
+  off={x:S.x-T.x,y:S.y-T.y};
+  const e=ok?.065:.04;ok=Math.abs(off.x)<e&&Math.abs(off.y)<e}
+
+const WHY={thirds:o=>o.name=='person'?'Rule of thirds: a person off to one side, eyes on the top line':'Rule of thirds: one subject with space beside it',
+  center:o=>o.name=='group'?'Centered: a group reads best in the middle':sym>.3?'Centered: both sides match':'Centered: the subject fills the frame'};
+let cueText='',cueAt=0;
+function speak(){if(note&&performance.now()<cueAt)return;const now=performance.now(),lv=roll==null?0:roll/RAD;let c,w='',good=false;
+  if(mode!='sample'&&!net&&!pin&&netState!='fail'){c=netState||'Starting';w='You can tap anything to choose it yourself'}
+  else if(!S||!T){c=mode!='sample'&&netState=='fail'?'Tap your subject':'Point at a subject';w=netState=='fail'&&mode!='sample'?'The subject finder didn’t load, but tapping still works':'People, animals and everyday objects are found for you. Tap anything else.'}
+  else{const o=last;w=choice=='auto'?WHY[rule](o):rule=='thirds'?'Rule of thirds, your pick':'Centered, your pick';
+    const verb=mode=='live'?['Turn left','Turn right','Tilt up','Tilt down']:['Aim left','Aim right','Aim up','Aim down'];
+    if(mode!='sample'&&(S.h>.96||S.w>.96)){c=mode=='photo'?'Shot too close':'Step back';if(mode=='photo')w='Leave some room around the subject next time'}
+    else if(!ok){const a=Math.abs(off.x)>.04?verb[off.x>0?1:0]:'',b=Math.abs(off.y)>.04?verb[off.y>0?3:2]:'';c=a&&b?`${a}, ${b.toLowerCase()}`:(a||b||'Almost there');if((a||b)&&Math.max(Math.abs(off.x),Math.abs(off.y))<.12)c+=' a little'}
+    else if(Math.abs(lv)>1.5)c=lv>0?'Rotate left to level':'Rotate right to level';
+    else{good=true;c=S.w*S.h<.025&&o.name!='spot'?'Good. Try a step closer':'Hold it there'}}
+  if(c!=cueText&&(now-cueAt>350||good||now<cueAt)){cueText=c;cueAt=now;$('cue').textContent=c;$('cue').className=good?'ok':'';$('shoot').className=good?'ok':''}
+  if($('why').textContent!=w)$('why').textContent=w}
+
+/* ---- overlay ---- */
+let dot=null;
+function draw(){const g=ox,css=getComputedStyle(document.documentElement),hot=css.getPropertyValue('--hot'),okc=css.getPropertyValue('--ok');
+  g.setTransform(DPR,0,0,DPR,0,0);g.clearRect(0,0,W,H);
+  const line=(x1,y1,x2,y2,c,w)=>{for(const[s,l]of[['rgba(0,0,0,.35)',w+2],[c,w]]){g.strokeStyle=s;g.lineWidth=l;g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()}};
+  const faint='rgba(255,255,255,.38)',on='rgba(255,255,255,.95)';
+  if(rule=='center'&&S){line(W/2,0,W/2,H,on,1.5);line(0,H/2,W,H/2,faint,1)}
+  else for(const f of[1/3,2/3]){line(W*f,0,W*f,H,T&&T.x==f?on:faint,T&&T.x==f?1.5:1);line(0,H*f,W,H*f,T&&T.y==f?on:faint,T&&T.y==f?1.5:1)}
+  if(S){const b=S.box,x=b[0]*W-6,y=b[1]*H-6,w=b[2]*W+12,h=b[3]*H+12,l=Math.min(16,w/3,h/3);g.lineCap='round';
+    for(const[s,t]of[['rgba(0,0,0,.4)',4],[on,2]]){g.strokeStyle=s;g.lineWidth=t;g.beginPath();for(const[a,c,i,j]of[[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]]){g.moveTo(a+i*l,c);g.lineTo(a,c);g.lineTo(a,c+j*l)}g.stroke()}}
+  const cx=W/2,cy=H/2,q=19;
+  if(roll!=null){const lv=Math.abs(roll/RAD)<=1.5;g.save();g.translate(cx,cy);line(-q-34,0,-q-8,0,faint,2);line(q+8,0,q+34,0,faint,2);g.rotate(-roll);line(-q-34,0,-q-8,0,lv?okc:on,3);line(q+8,0,q+34,0,lv?okc:on,3);g.restore()}
+  if(off){const k=matchMedia('(prefers-reduced-motion:reduce)').matches||mode=='sample'?1:.3;dot=dot?{x:mix(dot.x,off.x,k),y:mix(dot.y,off.y,k)}:{...off};
+    const m=16,x=clamp(cx+dot.x*W,m,W-m),y=clamp(cy+dot.y*H,m,H-m),d=Math.hypot(x-cx,y-cy);
+    if(d>q+14){const a=Math.atan2(y-cy,x-cx);line(cx+Math.cos(a)*(q+4),cy+Math.sin(a)*(q+4),x-Math.cos(a)*15,y-Math.sin(a)*15,hot,2.5)}
+    g.fillStyle='rgba(0,0,0,.35)';g.beginPath();g.arc(x,y,14,0,7);g.fill();g.fillStyle=ok?okc:hot;g.beginPath();g.arc(x,y,12,0,7);g.fill()}else dot=null;
+  for(const[s,l]of[['rgba(0,0,0,.4)',5.5],[ok?okc:'#fff',3]]){g.strokeStyle=s;g.lineWidth=l;g.beginPath();g.arc(cx,cy,q,0,7);g.stroke()}}
+let DPR=1,tick=0;
+function size(){const s=$('stage').getBoundingClientRect(),a=(mode=='photo'?scene.width>scene.height*1.05:s.width>s.height*1.15&&innerHeight<560)?4/3:3/4;W=Math.floor(Math.min(s.width,s.height*a));H=Math.floor(W/a);DPR=Math.min(devicePixelRatio||1,3);
+  frame.style.width=W+'px';frame.style.height=H+'px';for(const c of[view,over]){c.width=W*DPR;c.height=H*DPR}if(scene.width&&mode!='live')hold()}
+function loop(t){requestAnimationFrame(loop);if(!$('shot').hidden||W<20)return;
+  /* what counts is the picture: the phone's own lean plus the slider */
+  if(mode=='live')roll=sensor==null?null:sensor+cam.r;
+  if(mode!='live'){roll=mode=='sample'?cam.r:null;paint(vx,view.width,view.height)}
+  if(mode=='live'&&video.readyState<2)return;
+  if(mode=='sample'||t-tick>66){tick=t;decide();speak()}draw()}
+
+/* ---- level from the phone's motion sensor ---- */
+const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||navigator.platform=='MacIntel'&&navigator.maxTouchPoints>1;
+let motionOn=false;
+function onMotion(e){const a=e.accelerationIncludingGravity;if(!a||a.x==null||mode!='live')return;const s=IOS?1:-1,x=a.x*s,y=a.y*s;if(Math.hypot(x,y)<4){sensor=null;return}
+  let r=Math.atan2(x,-y);r-=Math.round(r/(Math.PI/2))*Math.PI/2;sensor=sensor==null?r:mix(sensor,r,.18)}
+
+/* ---- sources ---- */
+let stream=null;
+const stop=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null};
+function setMode(m){mode=m;found=[];S=T=off=last=pin=dot=null;rule='';ok=false;roll=sensor=null;cueAt=0;setTilt(m=='sample'?4:0);$('tiltname').textContent=m=='sample'?'Tilt':'Straighten';video.hidden=m!='live';view.hidden=m=='live';$('cam').textContent=m=='live'?'Stop camera':'Use camera';$('cam').classList.toggle('first',m!='live');size()}
+const sample=()=>{setMode('sample');const i=new Image;i.onload=()=>{setScene(i,2600,1500,900,820,730);hold()};i.src='data:image/svg+xml,'+encodeURIComponent(svg)};
+const setTilt=v=>{$('tilt').value=v;$('zero').textContent=v+'°';cam.r=v*RAD;video.style.transform=v?`rotate(${-v}deg) scale(${cover()})`:'';if(mode!='live'&&scene.width)hold()};
+let note='';
+function tell(c,w,ms=6000){note=c;$('cue').textContent=cueText=c;$('cue').className='';$('why').textContent=w;cueAt=performance.now()+ms;const f=$('why');const keep=w;const id=setInterval(()=>{if(performance.now()>cueAt){clearInterval(id);note=''}else f.textContent=keep},30)}
+$('cam').onclick=async()=>{
+  if(mode=='live'){stop();sample();return}
+  const wrong=(c,w)=>{stop();tell(c,w,12000)};
+  if(!window.isSecureContext)return wrong('This page needs https','Browsers only allow the camera on secure pages. Change http to https in the address.');
+  if(!navigator.mediaDevices?.getUserMedia)return wrong('This browser blocks the camera','Open the page in Safari itself, not inside another app.');
+  $('cam').disabled=true;
+  try{
+    /* iPhones only show the motion prompt straight after a tap, so it goes first */
+    try{await window.DeviceMotionEvent?.requestPermission?.()}catch{}
+    const vid={facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1440}};
+    try{stream=await navigator.mediaDevices.getUserMedia({video:vid,audio:false})}
+    catch(e){if(e.name!='OverconstrainedError')throw e;stream=await navigator.mediaDevices.getUserMedia({video:true})}
+    video.srcObject=stream;setMode('live');video.play().catch(e=>console.warn(e));loadNet().then(look);
+    stream.getVideoTracks()[0].onended=()=>{if(mode=='live'){stop();sample()}};
+    if(!motionOn){motionOn=true;addEventListener('devicemotion',onMotion)}
+  }catch(e){console.error(e);const n=e.name;
+    if(n=='NotAllowedError')wrong('Camera access is off','On iPhone: Settings, Apps, Safari, Camera, then choose Ask or Allow. Reload this page after.');
+    else if(n=='NotFoundError')wrong('No camera found','You can still try a photo.');
+    else if(n=='NotReadableError'||n=='AbortError')wrong('The camera is busy','Close other apps using it, then try again.');
+    else wrong('The camera didn’t start',`Try again. The browser said: ${n}`)}
+  finally{$('cam').disabled=false}};
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const i=new Image,u=URL.createObjectURL(f);
+  i.onload=()=>{stop();const k=Math.min(1,2400/Math.max(i.naturalWidth,i.naturalHeight)),w=Math.round(i.naturalWidth*k),h=Math.round(i.naturalHeight*k);setMode('photo');setScene(i,w,h,1.2,w/2,h/2);size();URL.revokeObjectURL(u);loadNet().then(look)};
+  i.onerror=()=>tell('That photo didn’t open','Try a JPEG or PNG.');i.src=u};
+$('tilt').oninput=()=>setTilt(+$('tilt').value);
+$('zero').onclick=()=>setTilt(0);
+$('rules').onclick=e=>{const r=e.target.dataset.r;if(!r)return;choice=r;for(const b of $('rules').children)b.setAttribute('aria-pressed',b==e.target);if(r!='auto')rule=''};
+
+/* ---- drag, tap, keys ---- */
+const pan=(dx,dy)=>{if(mode=='live')return;const k=scale(W,H),c=Math.cos(cam.r),s=Math.sin(cam.r);cam.x-=(dx*c-dy*s)/k;cam.y-=(dx*s+dy*c)/k;hold()};
+let down=null;
+over.onpointerdown=e=>{over.setPointerCapture(e.pointerId);down={x:e.clientX,y:e.clientY,m:0}};
+over.onpointermove=e=>{if(!down)return;const dx=e.clientX-down.x,dy=e.clientY-down.y;down.m+=Math.hypot(dx,dy);down.x=e.clientX;down.y=e.clientY;if(down.m>6)pan(dx,dy)};
+over.onpointerup=e=>{const d=down;down=null;if(!d||d.m>6||!gray)return;const r=over.getBoundingClientRect(),x=(e.clientX-r.left)/W,y=(e.clientY-r.top)/H;
+  if(pin&&Math.hypot(pin.x/gw-x,pin.y/gh-y)<.1){pin=null;last=null;return}
+  const px=clamp(Math.round(x*gw),R,gw-1-R),py=clamp(Math.round(y*gh),R,gh-1-R);grab();
+  const hit=mode=='sample'?null:found.find(o=>x>o.box[0]&&x<o.box[0]+o.box[2]&&y>o.box[1]&&y<o.box[1]+o.box[3]&&o.box[2]*o.box[3]<.4);
+  if(hit){pin=null;last=hit;S=null;return}
+  const p=patch(px,py);if(p.s<40){tell('Too plain to follow','Tap a spot with an edge or some detail.',2200);return}
+  pin={x:px,y:py,p,miss:0};last=null};
+over.onpointercancel=()=>down=null;
+over.onkeydown=e=>{const d={ArrowLeft:[14,0],ArrowRight:[-14,0],ArrowUp:[0,14],ArrowDown:[0,-14]}[e.key];if(d){e.preventDefault();pan(...d)}};
+
+/* ---- shutter ---- */
+let blob=null;$('save').hidden=false;
+$('shoot').onclick=()=>{const c=document.createElement('canvas'),a=W/H,vh=video.videoHeight,vw=video.videoWidth;let h=mode=='live'?(vw/vh>a?vh:vw/a):1600;c.height=Math.round(h);c.width=Math.round(h*a);if(!c.width)return;paint(c.getContext('2d'),c.width,c.height);
+  c.toBlob(b=>{if(!b)return;blob=b;URL.revokeObjectURL($('pic').src);$('pic').src=URL.createObjectURL(b);$('hint').textContent='Press and hold the photo to save it to Photos.';$('shot').hidden=false;$('again').textContent=mode=='live'?'Back to camera':'Back';$('again').focus()},'image/jpeg',.93)};
+$('save').onclick=async()=>{const f=new File([blob],'framed-photo.jpg',{type:'image/jpeg'});
+  if(IOS&&navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]})}catch(e){if(e.name!='AbortError')$('hint').textContent='That didn’t work. Press and hold the photo instead.'}return}
+  const a=document.createElement('a');a.href=$('pic').src;a.download=f.name;a.click()};
+$('again').onclick=()=>{$('shot').hidden=true};
+addEventListener('keydown',e=>{if(e.key=='Escape')$('shot').hidden=true});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&mode=='live')video.play().catch(()=>{})});
+const ro=new ResizeObserver(size);ro.observe($('stage'));
+size();sample();requestAnimationFrame(loop);
+window.coach=()=>({c:!!C,mode,rule,off,ok,sym,name:last?.name,found,netState,roll,pin:pin&&{x:pin.x,y:pin.y},cue:$('cue').textContent});
+}
+</script></body></html>
